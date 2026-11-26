@@ -25,6 +25,7 @@ import pl.stanislawtlolka.phonetolinux.endpoints.CallEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.ChatHistoryEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.ConversationsEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.DeleteConversationEndpoint
+import pl.stanislawtlolka.phonetolinux.endpoints.DeviceInfoEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.MessagesEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.SendSmsEndpoint
 import pl.stanislawtlolka.phonetolinux.security.UdpDiscoveryServer
@@ -60,6 +61,7 @@ class PhoneServerService : Service() {
     // Registry of all available server endpoint plugins (StorageEndpoint removed in favor of WebDAV)
     private val endpoints = listOf(
         PingEndpoint(),
+        DeviceInfoEndpoint(),
         ContactsEndpoint(),
         ConversationsEndpoint(),
         ChatHistoryEndpoint(),

@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pl.stanislawtlolka.phonetolinux.HttpUtils
 import pl.stanislawtlolka.phonetolinux.data.PairingRequest
+import pl.stanislawtlolka.phonetolinux.endpoints.DeviceInfoEndpoint
 import pl.stanislawtlolka.phonetolinux.network.PairingApiService
 import pl.stanislawtlolka.phonetolinux.service.PhoneServerService
 import kotlinx.coroutines.Dispatchers
@@ -96,10 +97,17 @@ fun PairingScreen(onPairingSuccess: (String) -> Unit) {
                         val api = retrofit.create(PairingApiService::class.java)
 
                         val androidMac = "02:00:00:00:00:01"
+                        val deviceInfo = DeviceInfoEndpoint.collectDeviceInfo(context)
                         val requestPayload = PairingRequest(
                             androidMacAddress = androidMac,
                             pairingPin = pinCode,
-                            serverPort = PhoneServerService.PORT
+                            serverPort = PhoneServerService.PORT,
+                            deviceName = deviceInfo.deviceName,
+                            manufacturer = deviceInfo.manufacturer,
+                            brand = deviceInfo.brand,
+                            model = deviceInfo.model,
+                            deviceCode = deviceInfo.deviceCode,
+                            androidVersion = deviceInfo.androidVersion
                         )
 
                         val response = api.sendPairingRequest("http://$targetIp:5000/pair/", requestPayload)

@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName
 
 /**
  * Data model representing the payload sent from Android to the Linux desktop during pairing.
- * Includes the active server port to allow dynamic configuration on the Linux side.
+ * Includes the active server port and optional device identity metadata for desktop UI matching.
  */
 data class PairingRequest(
     @SerializedName("androidMacAddress")
@@ -14,5 +14,23 @@ data class PairingRequest(
     val pairingPin: String,
 
     @SerializedName("serverPort")
-    val serverPort: Int
+    val serverPort: Int,
+
+    @SerializedName("deviceName")
+    val deviceName: String = "",
+
+    @SerializedName("manufacturer")
+    val manufacturer: String = "",
+
+    @SerializedName("brand")
+    val brand: String = "",
+
+    @SerializedName("model")
+    val model: String = "",
+
+    @SerializedName("deviceCode")
+    val deviceCode: String = "",
+
+    @SerializedName("androidVersion")
+    val androidVersion: String = ""
 )

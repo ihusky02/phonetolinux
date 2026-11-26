@@ -38,6 +38,9 @@ class MainActivity : ComponentActivity() {
     // State tracking runtime permissions status
     private var hasPermissions by mutableStateOf(false)
 
+    // List of currently missing runtime permissions for clear UI feedback
+    private var missingPermissionsState by mutableStateOf<List<String>>(emptyList())
+
     // State controlling whether the device is authenticated and paired with Linux
     private var isPaired by mutableStateOf(false)
 
@@ -45,7 +48,7 @@ class MainActivity : ComponentActivity() {
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        hasPermissions = hasAllPermissions()
+        refreshPermissionState()
         if (hasPermissions) {
             if (isPaired) {
                 triggerServiceAndSettings()
@@ -60,7 +63,7 @@ class MainActivity : ComponentActivity() {
         isPaired = HttpUtils.isPaired(this)
 
         // Evaluate initial permissions state upon startup
-        hasPermissions = hasAllPermissions()
+        refreshPermissionState()
 
         // If device has all permissions and is already paired, ensure background service starts immediately
         if (hasPermissions && isPaired) {
@@ -77,7 +80,9 @@ class MainActivity : ComponentActivity() {
                         // STEP 1: Force runtime permissions setup first
                         !hasPermissions -> {
                             PermissionRequestScreen(
-                                onRequestPermissions = { checkAndRequestPermissions() }
+                                missingPermissions = missingPermissionsState,
+                                onRequestPermissions = { checkAndRequestPermissions() },
+                                onOpenAppSettings = { openAppDetailsSettings() }
                             )
                         }
 
@@ -146,7 +151,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        hasPermissions = hasAllPermissions()
+        refreshPermissionState()
         isPaired = HttpUtils.isPaired(this)
 
         if (hasPermissions && isPaired) {
@@ -154,33 +159,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Evaluates whether required runtime permissions are granted
-    private fun hasAllPermissions(): Boolean {
-        val permissions = getRequiredPermissionsList()
-        return permissions.all {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    // Recomputes missing runtime permissions and updates Compose state
+    private fun refreshPermissionState() {
+        val missing = getMissingPermissions()
+        missingPermissionsState = missing
+        hasPermissions = missing.isEmpty()
+    }
+
+    // Returns only runtime permissions that are still not granted
+    private fun getMissingPermissions(): List<String> {
+        val hasPartialVisualMedia = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+
+        return getRequiredPermissionsList().filter { perm ->
+            if (hasPartialVisualMedia &&
+                (perm == Manifest.permission.READ_MEDIA_IMAGES || perm == Manifest.permission.READ_MEDIA_VIDEO)
+            ) {
+                false
+            } else {
+                ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+            }
         }
     }
 
     // Verifies missing permissions and launches system permission dialogs
     private fun checkAndRequestPermissions() {
-        val permissions = getRequiredPermissionsList()
-        val missingPermissions = permissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
+        val missingPermissions = getMissingPermissions()
 
         if (missingPermissions.isNotEmpty()) {
+            Log.d("MainActivity", "Requesting missing permissions: $missingPermissions")
             serviceStatusText = HttpUtils.getLocalizedText("requesting_status")
             requestPermissionLauncher.launch(missingPermissions.toTypedArray())
         } else {
-            hasPermissions = true
+            refreshPermissionState()
             if (isPaired) {
                 triggerServiceAndSettings()
             }
         }
     }
 
-    // Single source of truth for required runtime permissions (Android 10 - 16+)
+    // Single source of truth for required dangerous runtime permissions (Android 11 - 16+)
     private fun getRequiredPermissionsList(): List<String> {
         val permissions = mutableListOf(
             Manifest.permission.READ_CONTACTS,
@@ -189,9 +210,7 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.RECEIVE_SMS,
             Manifest.permission.SEND_SMS,
             Manifest.permission.READ_CALL_LOG,
-            Manifest.permission.CALL_PHONE,
-            Manifest.permission.CHANGE_NETWORK_STATE,
-            Manifest.permission.CHANGE_WIFI_STATE
+            Manifest.permission.CALL_PHONE
         )
 
         // Storage and Media permissions based on Android version
@@ -201,12 +220,10 @@ class MainActivity : ComponentActivity() {
             permissions.add(Manifest.permission.READ_MEDIA_AUDIO)
         } else {
             permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             permissions.add(Manifest.permission.ANSWER_PHONE_CALLS)
-            permissions.add(Manifest.permission.MANAGE_OWN_CALLS)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -220,6 +237,14 @@ class MainActivity : ComponentActivity() {
         }
 
         return permissions
+    }
+
+    // Opens Android App Details settings so the user can manually grant denied or restricted permissions
+    private fun openAppDetailsSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        startActivity(intent)
     }
 
     // Opens system notification settings page for current application
@@ -294,10 +319,15 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Initial onboarding Composable screen requesting mandatory runtime permissions.
+ * Initial onboarding Composable screen requesting mandatory runtime permissions
+ * and displaying any still-missing permissions with a shortcut to Android App Info.
  */
 @Composable
-fun PermissionRequestScreen(onRequestPermissions: () -> Unit) {
+fun PermissionRequestScreen(
+    missingPermissions: List<String>,
+    onRequestPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -306,18 +336,63 @@ fun PermissionRequestScreen(onRequestPermissions: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "Permissions Required",
+            text = "Wymagane uprawnienia",
             style = MaterialTheme.typography.headlineMedium
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "To sync SMS, contacts, calls, and file storage with Linux, PhoneToLinux requires system permissions before desktop pairing.",
+            text = "Aby synchronizować SMS-y, kontakty, połączenia i pliki z komputerem, przyznaj brakujące uprawnienia poniżej:",
             style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(modifier = Modifier.height(32.dp))
-        Button(onClick = onRequestPermissions) {
-            Text(text = "Grant Permissions")
+        if (missingPermissions.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            val friendlyNames = missingPermissions
+                .map { formatPermissionLabel(it) }
+                .distinct()
+                .joinToString(separator = "\n• ", prefix = "• ")
+            Text(
+                text = friendlyNames,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
+        Spacer(modifier = Modifier.height(24.dp))
+        Button(
+            onClick = onRequestPermissions,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Przyznaj uprawnienia")
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onOpenAppSettings,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Otwórz ustawienia aplikacji")
+        }
+    }
+}
+
+private fun formatPermissionLabel(permission: String): String {
+    return when (permission) {
+        Manifest.permission.READ_CONTACTS -> "Kontakty"
+        Manifest.permission.READ_SMS,
+        Manifest.permission.RECEIVE_SMS,
+        Manifest.permission.SEND_SMS -> "Wiadomości SMS"
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.ANSWER_PHONE_CALLS -> "Telefon (połączenia)"
+        Manifest.permission.READ_CALL_LOG -> "Rejestr połączeń"
+        Manifest.permission.POST_NOTIFICATIONS -> "Powiadomienia"
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_AUDIO,
+        Manifest.permission.READ_EXTERNAL_STORAGE -> "Zdjęcia, filmy i muzyka"
+        Manifest.permission.BLUETOOTH_CONNECT,
+        Manifest.permission.BLUETOOTH_SCAN,
+        Manifest.permission.BLUETOOTH_ADVERTISE -> "Urządzenia w pobliżu (Bluetooth)"
+        else -> permission.substringAfterLast('.')
     }
 }
 
