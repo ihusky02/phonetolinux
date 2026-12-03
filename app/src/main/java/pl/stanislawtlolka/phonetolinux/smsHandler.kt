@@ -104,7 +104,7 @@ object SmsHandler {
      * Fetches the full chat history for a specific recipient/number.
      */
     fun fetchChatHistoryJson(contentResolver: ContentResolver, queryParam: String): String {
-        val messages = mutableListOf<String>()
+        val messagesArray = JSONArray()
         try {
             var searchNumber = queryParam
             if (queryParam.any { char -> char.isLetter() }) {
@@ -131,30 +131,27 @@ object SmsHandler {
                 while (it.moveToNext()) {
                     val address = if (addressIdx != -1) it.getString(addressIdx) ?: "" else ""
 
-                    if (isAddressMatching(address, queryParam)) {
+                    if (isAddressMatching(address, searchNumber) || isAddressMatching(address, queryParam)) {
                         val rawBody = if (bodyIdx != -1) it.getString(bodyIdx) ?: "" else ""
-
-                        // Sanitize newline characters and escape unescaped double quotes inside JSON
-                        val body = rawBody
-                            .replace("\\", "\\\\")
-                            .replace("\"", "\\\"")
-                            .replace("\r", "")
-                            .replace("\n", "\\n")
-
                         val type = if (typeIdx != -1) it.getInt(typeIdx) else 1
 
                         // Type 2 indicates an outgoing message; all other values (e.g., Type 1) are incoming
                         val isOutgoing = (type == 2)
 
-                        messages.add("{\"text\":\"$body\",\"isOutgoing\":$isOutgoing}")
+                        messagesArray.put(
+                            JSONObject().apply {
+                                put("text", rawBody)
+                                put("isOutgoing", isOutgoing)
+                            }
+                        )
                     }
                 }
-                Log.d(TAG, "Matched messages count in database: ${messages.size}")
+                Log.d(TAG, "Matched messages count in database: ${messagesArray.length()}")
             }
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        return "[${messages.joinToString(",")}]"
+        return messagesArray.toString()
     }
 
     /**

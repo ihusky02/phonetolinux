@@ -131,6 +131,41 @@ object HttpUtils {
                 "ru" -> "Открыть настройки уведомлений"
                 else -> "Open Notification Settings"
             }
+            "enter_ip_pin_hint" -> when (lang) {
+                "pl" -> "Wpisz adres IP komputera oraz 6-cyfrowy kod PIN"
+                "de" -> "Desktop-IP-Adresse und 6-stellige PIN eingeben"
+                "fr" -> "Entrez l'adresse IP du PC et le code PIN à 6 chiffres"
+                "ru" -> "Введите IP-адрес ПК и 6-значный PIN-код"
+                else -> "Enter desktop IP address and 6-digit PIN"
+            }
+            "toast_invalid_input" -> when (lang) {
+                "pl" -> "Podaj poprawny adres IP i 6-cyfrowy kod PIN"
+                "de" -> "Bitte gültige IP-Adresse und 6-stellige PIN eingeben"
+                "fr" -> "Veuillez saisir une adresse IP valide et un PIN à 6 chiffres"
+                "ru" -> "Введите корректный IP-адрес и 6-значный PIN"
+                else -> "Enter a valid IP address and 6-digit PIN"
+            }
+            "toast_success" -> when (lang) {
+                "pl" -> "Sparowano pomyślnie!"
+                "de" -> "Erfolgreich gekoppelt!"
+                "fr" -> "Jumelage réussi !"
+                "ru" -> "Сопряжение выполнено успешно!"
+                else -> "Paired successfully!"
+            }
+            "pairing_failed" -> when (lang) {
+                "pl" -> "Parowanie nie powiodło się. Sprawdź kod PIN."
+                "de" -> "Kopplung fehlgeschlagen. Bitte PIN prüfen."
+                "fr" -> "Échec du jumelage. Vérifiez le code PIN."
+                "ru" -> "Ошибка сопряжения. Проверьте PIN-код."
+                else -> "Pairing failed. Check the PIN code."
+            }
+            "connection_error" -> when (lang) {
+                "pl" -> "Błąd połączenia:"
+                "de" -> "Verbindungsfehler:"
+                "fr" -> "Erreur de connexion :"
+                "ru" -> "Ошибка подключения:"
+                else -> "Connection error:"
+            }
             else -> ""
         }
     }

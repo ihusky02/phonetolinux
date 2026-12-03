@@ -1,33 +1,52 @@
 package pl.stanislawtlolka.phonetolinux
 
+import android.Manifest
 import android.content.Context
-import pl.stanislawtlolka.phonetolinux.EndpointHandler
-import pl.stanislawtlolka.phonetolinux.EndpointResponse
-import pl.stanislawtlolka.phonetolinux.HttpUtils
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Endpoint plugin responsible for fetching the device contacts list.
- * Returns the data in JSON format for the Linux desktop application.
+ * Returns properly escaped JSON for the Linux desktop application.
  */
 class ContactsEndpoint : EndpointHandler {
     override val path = "/contacts"
 
     override fun handle(requestLine: String, context: Context): EndpointResponse {
-        val contactsList = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return EndpointResponse(statusCode = "403 Forbidden", body = "[]")
+        }
+
+        val contactsArray = JSONArray()
         val cursor = context.contentResolver.query(
-            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            null, null, null,
-            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            ),
+            null,
+            null,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
         )
         cursor?.use {
-            val nameIdx = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-            val numberIdx = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val nameIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numberIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
             while (it.moveToNext()) {
                 val name = if (nameIdx != -1) it.getString(nameIdx) ?: "Unknown" else "Unknown"
                 val number = if (numberIdx != -1) it.getString(numberIdx) ?: "" else ""
-                contactsList.add("{\"name\":\"$name\",\"phone\":\"$number\"}")
+                contactsArray.put(
+                    JSONObject().apply {
+                        put("name", name)
+                        put("phone", number)
+                    }
+                )
             }
         }
-        return EndpointResponse(body = "[${contactsList.joinToString(",")}]")
+        return EndpointResponse(body = contactsArray.toString())
     }
 }

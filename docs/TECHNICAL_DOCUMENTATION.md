@@ -1,107 +1,173 @@
-# Technical Documentation - PhoneToLinux (Android)
+# Technical Documentation — PhoneToLinux (Android)
 
-> **Google Play Permissions Declaration:** For the official permission declaration, policy compliance justification, and technical architecture explanation for Google Play review, see [Google Play Permissions Declaration](GOOGLE_PLAY_PERMISSIONS_DECLARATION.md).
-
-## 1. Introduction
-PhoneToLinux is an Android application designed to bridge the gap between an Android device and a Linux desktop environment. It serves as a server that exposes phone functionalities (SMS, calls, notifications, contacts, and files) to a desktop client.
-
-## 2. Architecture Overview
-The application follows a service-oriented architecture, where a background foreground service handles most of the logic, while a Jetpack Compose-based UI handles onboarding, permissions, and status monitoring.
-
-### Core Modules:
-- **UI (`pl.stanislawtlolka.phonetolinux.ui`)**: Manages user interaction using Jetpack Compose.
-- **Service (`pl.stanislawtlolka.phonetolinux.service`)**: The heart of the app, running a foreground service with multiple servers.
-- **Server (`pl.stanislawtlolka.phonetolinux.server`)**: Contains server implementations (WebDAV).
-- **Endpoints (`pl.stanislawtlolka.phonetolinux.endpoints`)**: Modular handlers for specific API requests.
-- **Security (`pl.stanislawtlolka.phonetolinux.security`)**: Handles UDP discovery and pairing secrets.
-
-## 3. Key Components
-
-### MainActivity
-The entry point of the app. It manages:
-- **Runtime Permissions**: Requests extensive permissions required for SMS, Calls, Contacts, and Storage.
-- **Onboarding/Pairing**: Handles the initial PIN-based pairing with the Linux client.
-- **Dashboard**: Displays the current status of the background service.
-
-### PhoneServerService
-A foreground service that ensures the bridge remains active. It manages:
-- **Custom HTTP Server (Port 5000)**: A socket-based server handling API requests via a plugin system (Endpoints).
-- **SSE Stream (`/sms_stream`)**: Maintains a persistent connection to broadcast real-time events (SMS, call states) to the desktop.
-- **WebDAV Server (Port 5001)**: Powered by NanoHTTPD, allowing the desktop to mount the phone's storage.
-- **UDP Discovery (Port 8889)**: Broadcasts the device's presence for easy discovery by the desktop client.
-- **Telephony Monitoring**: Uses `TelephonyManager` (and `TelephonyCallback` on newer Android versions) to track call states.
-
-### NotificationBridgeService
-Extends `NotificationListenerService` to intercept system notifications and forward them to the desktop client.
-
-## 4. Network & Communication
-
-### API Endpoints
-The app uses a modular endpoint system. Each endpoint implements a common interface and is registered in `PhoneServerService`.
-- `PingEndpoint`: Connectivity check.
-- `ContactsEndpoint`: Provides access to the phone's contact list.
-- `ConversationsEndpoint` & `MessagesEndpoint`: Handle SMS/MMS history.
-- `CallEndpoint`: Handles call-related actions.
-- `SendSmsEndpoint`: Triggers sending SMS from the phone.
-- `WebDavServer`: Provides file system access.
-
-### Real-time Events (SSE)
-Real-time events are pushed via Server-Sent Events (SSE). The desktop client connects to `GET /sms_stream`.
-Events include:
-- `incoming_sms`
-- `incoming_call`
-- `call_active`
-- `call_ended`
-
-## 5. Security
-- **Pairing Secret**: A persistent secret is generated and shared during the initial pairing process.
-- **PIN Pairing**: Ensures only authorized desktop clients can connect.
-- **Local Network**: The server only listens on local network interfaces.
-
-## 6. Comprehensive Permission Justification
-
-PhoneToLinux operates as a system integration bridge between Android and Linux. To provide seamless desktop mirroring without cloud intermediaries, the app requires specific Android permissions. Each permission group is directly linked to a core architectural component:
-
-### 1. Network & Connectivity Permissions
-- `android.permission.INTERNET`: Required to host local HTTP (Port 5000) and WebDAV (Port 5001) servers and handle local socket connections.
-- `android.permission.ACCESS_NETWORK_STATE` & `android.permission.ACCESS_WIFI_STATE`: Monitors local network state changes (e.g., Wi-Fi IP address changes) to maintain active desktop connections.
-- `android.permission.CHANGE_WIFI_MULTICAST_STATE` & `android.permission.CHANGE_NETWORK_STATE`: Required by `UdpDiscoveryServer` (Port 8889) to send and receive UDP broadcast packets for automatic device discovery on local Wi-Fi networks.
-
-### 2. SMS Messaging Permissions Group
-- `android.permission.RECEIVE_SMS` & `android.permission.READ_SMS`: Intercepts incoming SMS messages and streams real-time `incoming_sms` events over the local SSE stream (`/sms_stream`), displaying desktop popups on the Linux PC and providing conversation thread history via `ConversationsEndpoint` and `MessagesEndpoint`.
-- `android.permission.SEND_SMS`: Enables sending text messages composed on the Linux desktop via `SendSmsEndpoint` using `SmsManager`.
-- `android.permission.WRITE_SMS`: Ensures sent messages are correctly written into the device's SMS database provider to keep message threads in sync across phone and desktop.
-
-### 3. Contacts Permission
-- `android.permission.READ_CONTACTS`: Used by `ContactsEndpoint` to fetch contact names and match phone numbers, ensuring the Linux desktop displays contact names instead of raw phone numbers in SMS threads and call alerts.
-
-### 4. Telephony & Call Management Permissions Group
-- `android.permission.READ_PHONE_STATE` & `android.permission.READ_CALL_LOG`: Used by `PhoneServerService` via `TelephonyManager` and `TelephonyCallback` to detect call states (ringing, off-hook, ended) and stream `incoming_call`, `call_active`, and `call_ended` events to the Linux desktop.
-- `android.permission.CALL_PHONE`: Triggered when the user initiates a call from the Linux desktop interface (`CallEndpoint`) to dial the contact on the phone.
-- `android.permission.ANSWER_PHONE_CALLS`: Allows answering ringing calls remotely from the Linux desktop.
-- `android.permission.WRITE_CALL_LOG` & `android.permission.MANAGE_OWN_CALLS`: Maintains call log synchronization and self-managed call state handling.
-
-### 5. Storage & File Sharing Permissions Group
-- `android.permission.MANAGE_EXTERNAL_STORAGE` (Android 11+ / API 30+): Fundamental requirement for `WebDavServer` (Port 5001). WebDAV protocol allows the Linux desktop file explorer (Nautilus, Dolphin, Thunar) to mount the phone's internal storage as a native network drive. It requires full read/write directory tree traversal across user folders (Documents, Downloads, DCIM, Music) without interactive SAF document pickers for every single network file operation.
-- `android.permission.READ_EXTERNAL_STORAGE` & `android.permission.WRITE_EXTERNAL_STORAGE`: Legacy file storage permissions for older Android versions (API <= 29).
-
-### 6. Foreground Service & Notification Mirroring
-- `android.permission.FOREGROUND_SERVICE` & `android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE`: Keeps `PhoneServerService` alive in the background on Android 14+ with an active notification, preventing the Android OS from killing the local HTTP/WebDAV/UDP servers.
-- `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE`: Used by `NotificationBridgeService` (`NotificationListenerService`) to intercept status bar notifications from Android apps and mirror them in real time to the Linux desktop notification daemon.
-- `android.permission.POST_NOTIFICATIONS`: Displays the required persistent foreground service status notification on Android 13+ (API 33+).
-
-### 7. Audio & Bluetooth Control Permissions
-- `android.permission.MODIFY_AUDIO_SETTINGS`: Adjusts phone audio routing during desktop-controlled call events.
-- `android.permission.BLUETOOTH`, `android.permission.BLUETOOTH_ADMIN`, `android.permission.BLUETOOTH_CONNECT`, `android.permission.BLUETOOTH_SCAN`, `android.permission.BLUETOOTH_ADVERTISE`: Used by `BluetoothAudioEndpoint` to manage Bluetooth audio SCO connections during desktop calls.
+> **Google Play Permissions Declaration:** For the official permission declaration and policy compliance justification for Google Play review, see [GOOGLE_PLAY_PERMISSIONS_DECLARATION.md](GOOGLE_PLAY_PERMISSIONS_DECLARATION.md).  
+> **Wersja polska:** Zobacz [DOKUMENTACJA_TECHNICZNA.md](DOKUMENTACJA_TECHNICZNA.md).
 
 ---
 
-## 7. Build and Dependencies
-- **Language**: Kotlin 1.9+
-- **Minimum SDK**: 26 (Android 8.0)
-- **Target SDK**: 36 (Android 16 candidate)
-- **Key Libraries**:
-    - Jetpack Compose (UI)
-    - NanoHTTPD (WebDAV Server)
-    - Retrofit & Gson (Networking/JSON)
-    - Kotlin Coroutines (Async operations)
+## 1. Introduction
+**PhoneToLinux** is an Android companion application (optimized for Android 11–17 and **LineageOS 24.0 / Fairphone 5**) that acts as a local network bridge between an Android smartphone and a Linux desktop environment (`phonetolinuxdesktop`).
+
+The app runs a persistent foreground service that exposes core phone capabilities to the desktop client over LAN:
+- real-time SMS reception, thread history browsing, deletion, and sending,
+- voice call alerts, remote dialing, answering/hanging up, and Bluetooth audio routing,
+- status bar notification mirroring,
+- contacts access and device/battery telemetry,
+- remote file management via an embedded WebDAV server,
+- automatic local network discovery via UDP.
+
+All traffic stays **strictly on the local Wi-Fi network (LAN)** with zero cloud intermediaries.
+
+---
+
+## 2. Architecture Overview
+
+The codebase is written in **Kotlin 2.0.21** with **Jetpack Compose** and follows a service-oriented, plugin-endpoint architecture.
+
+### Module Structure
+- **`pl.stanislawtlolka.phonetolinux` (`MainActivity`, `SmsHandler`, `EndpointHandler`, `ContactsEndpoint`, `PingEndpoint`, `HttpUtils`)**: app entry point, permission onboarding, system setup diagnostics, SMS provider access, and HTTP/localization utilities.
+- **`pl.stanislawtlolka.phonetolinux.ui.theme`**: Jetpack Compose screens (`PairingScreen`, Material 3 theme).
+- **`pl.stanislawtlolka.phonetolinux.service`**:
+  - `PhoneServerService` — core foreground service (HTTP + SSE + WebDAV + UDP + telephony state monitoring).
+  - `NotificationBridgeService` — `NotificationListenerService` forwarding Dialer and Messaging alerts.
+  - `LineageNotificationClassifier` — notification classifier tuned for LineageOS 24.0 system packages (`com.android.dialer`, `com.android.messaging`) and generic AOSP/third-party apps.
+  - `SmsBroadcastReceiver` — `SMS_RECEIVED` broadcast receiver complementing notification mirroring (delivers incoming SMS even when Messaging is open in the foreground).
+- **`pl.stanislawtlolka.phonetolinux.endpoints`**: modular REST API endpoint handlers.
+- **`pl.stanislawtlolka.phonetolinux.server`**: embedded `WebDavServer` built on NanoHTTPD.
+- **`pl.stanislawtlolka.phonetolinux.security`**: `UdpDiscoveryServer` (HMAC-SHA256), `PairingManager`, `XSignature`.
+- **`pl.stanislawtlolka.phonetolinux.network` & `data`**: Retrofit client (`PairingApiService`) and pairing DTOs (`PairingRequest`).
+
+---
+
+## 3. Key Components
+
+### 3.1. `MainActivity`
+Implements a three-step onboarding and management flow:
+1. **Runtime Permissions (`PermissionRequestScreen`)** — checks and requests API-appropriate runtime permissions, including `ACCESS_LOCAL_NETWORK` on Android 17 (API 37), `BLUETOOTH_*`, `POST_NOTIFICATIONS`, and `READ_MEDIA_*`.
+2. **Desktop Pairing (`PairingScreen`)** — sends `POST /pair/` containing the 6-digit PIN and hardware metadata collected by `DeviceInfoEndpoint.collectDeviceInfo`.
+3. **Management Dashboard (`MainScreen`)** — displays live service state and system integration diagnostics:
+   - Notification Listener status (`enabled_notification_listeners`) with one-tap shortcuts to Notification Listener settings and App Info (for unlocking Android 13–17 / LineageOS "Restricted settings" on sideloaded builds),
+   - Battery optimization exemption status (`isIgnoringBatteryOptimizations`).
+
+### 3.2. `PhoneServerService`
+Foreground service declared with `foregroundServiceType="connectedDevice"` and designed to be idempotent across repeated `onStartCommand` invocations:
+- **HTTP Server (Port `5000`)**: `ServerSocket` bound with `reuseAddress = true`, matching request paths cleanly against registered `EndpointHandler` plugins.
+- **SSE Event Stream (`GET /sms_stream`)**: long-lived `text/event-stream; charset=UTF-8` stream with periodic `: ping` keepalives and safe JSON serialization via `org.json.JSONObject`.
+- **Event Deduplication**: short sliding-window deduplication (4 s for SMS, 1.5 s for call events) prevents duplicates between `SmsBroadcastReceiver`, `NotificationBridgeService`, and `TelephonyCallback`, and avoids downgrading a resolved caller identity back to `"Unknown"`.
+- **Telephony Monitoring**:
+  - `TelephonyCallback.CallStateListener` (Android 12+) and `PhoneStateListener` fallback (older APIs),
+  - dynamically registered `ACTION_PHONE_STATE_CHANGED` receiver (`ContextCompat.RECEIVER_EXPORTED`) extracting `EXTRA_INCOMING_NUMBER` and resolving contact display names via `ContactsContract.PhoneLookup`.
+- **WebDAV Server (Port `5001`)**: hosted alongside the HTTP server via `WebDavServer`.
+- **UDP Discovery (Port `8889`)**: `UdpDiscoveryServer` backed by a `WifiManager.MulticastLock` so Wi-Fi chipsets (such as Qualcomm QCM6490 on Fairphone 5) continue receiving local UDP discovery packets while idle or screen-off.
+
+### 3.3. `NotificationBridgeService` & `LineageNotificationClassifier`
+Extends `NotificationListenerService` with dedicated handling for **LineageOS 24.0 (Android 17)** stock apps alongside general Android dialers and messaging apps:
+- **LineageOS Dialer (`com.android.dialer`)**:
+  - `phone_incoming_call` channel → `incoming_call` event,
+  - `phone_ongoing_call` channel → `call_active` event (preventing ongoing call timer updates from re-triggering `incoming_call`),
+  - `phone_missed_call`, voicemail, and call recording channels → ignored,
+  - caller resolution via `Notification.EXTRA_CALL_PERSON` (`CallStyle`, Android 12–17) with fallback to `EXTRA_TITLE`,
+  - tracks active call notification keys (`activeCallNotificationKeys`) so `onNotificationRemoved` only emits `call_ended` when a real active/ringing call notification ends.
+- **LineageOS Messaging (`com.android.messaging`) & SMS Apps**:
+  - ignores `FLAG_GROUP_SUMMARY` group summary notifications and `CATEGORY_PROGRESS`,
+  - extracts the latest message from `Notification.EXTRA_MESSAGES` (`MessagingStyle`, supporting `sender_person` / `sender` / `text`) with fallback to `EXTRA_TITLE` and `EXTRA_TEXT` / `EXTRA_BIG_TEXT`.
+
+### 3.4. `SmsBroadcastReceiver`
+Handles `android.provider.Telephony.SMS_RECEIVED` (guarded by `android.permission.BROADCAST_SMS`):
+- reassembles multipart SMS segments per originating address,
+- resolves contact display names when `READ_CONTACTS` is granted,
+- dispatches to `PhoneServerService.broadcastSms(...)`, ensuring immediate delivery to the desktop even when Messaging is open in the foreground and suppresses notifications.
+
+> **Android 17 (API 37) Note:** Android 17 introduces a delay for standard OTP SMS broadcasts delivered to non-default SMS apps via `SMS_RECEIVED`. Combining `NotificationBridgeService` and `SmsBroadcastReceiver` with server-side deduplication ensures reliable, timely delivery across both foreground and background states.
+
+---
+
+## 4. Network Communication & API Endpoints
+
+### 4.1. HTTP REST API (Port `5000`)
+
+| Path | Method | Handler | Description |
+| :--- | :--- | :--- | :--- |
+| `/ping` | `GET` | `PingEndpoint` | Connectivity check (`phonetolinux-server-found`). |
+| `/device/info` | `GET` | `DeviceInfoEndpoint` | Returns JSON device identity (`deviceName`, `manufacturer`, `brand`, `model`, `deviceCode`, `androidVersion`) and battery status (`batteryLevel`, `isCharging`). |
+| `/contacts` | `GET` | `ContactsEndpoint` | Returns a properly JSON-escaped array of contacts (`name`, `phone`). |
+| `/conversations` | `GET` | `ConversationsEndpoint` | Lists recent SMS conversation threads (`number`, `address`, `lastMessage`, `date`, `isRead`). |
+| `/chathistory?number=...` | `GET` | `ChatHistoryEndpoint` | Full SMS history for a phone number or contact name (`text`, `isOutgoing`). |
+| `/messages?address=...` | `GET` | `MessagesEndpoint` | Full SMS history for a given address/sender. |
+| `/send_sms?number=...&message=...` | `GET` | `SendSmsEndpoint` | Dispatches single or multipart SMS via `SmsManager`. |
+| `/delete_conversation?address=...` | `DELETE` | `DeleteConversationEndpoint` | Deletes SMS threads matching a phone number or alphanumeric sender ID. |
+| `/call?number=...` / `/call?action=answer\|end\|reject` | `GET` | `CallEndpoint` | Places calls (`TelecomManager.placeCall`), answers ringing calls (`acceptRingingCall`), or ends calls (`endCall`) with media key fallbacks. |
+| `/bluetooth_audio?state=on\|off` | `GET` | `BluetoothAudioEndpoint` | Toggles Bluetooth call audio routing (Android 12–17: `availableCommunicationDevices` + `setCommunicationDevice` / `clearCommunicationDevice` for `TYPE_BLUETOOTH_SCO` and `TYPE_BLE_HEADSET`; legacy SCO fallback on API < 31). |
+| `/sms_stream` | `GET` | `PhoneServerService` | Persistent Server-Sent Events (SSE) stream for real-time events. |
+
+### 4.2. Real-time SSE Events (`/sms_stream`)
+Each packet uses `data: <JSON>\n\n` (serialized via `JSONObject`):
+- `{"event":"incoming_sms","sender":"...","message":"..."}`
+- `{"event":"incoming_call","number":"..."}`
+- `{"event":"call_active","number":"..."}`
+- `{"event":"call_ended","number":""}`
+
+### 4.3. Embedded WebDAV Server (Port `5001`)
+`WebDavServer` (NanoHTTPD) supports `OPTIONS`, `HEAD`, `PROPFIND`, `GET`, `PUT`, `MKCOL`, and `DELETE`:
+- thread-safe RFC 1123 date formatting (`ThreadLocal<SimpleDateFormat>`),
+- XML entity escaping and percent-encoded `<d:href>` paths for filenames containing spaces or special characters in Nautilus, Dolphin, and Thunar,
+- canonical path validation to prevent path traversal outside external storage,
+- clean `403 Forbidden` responses when Android Scoped Storage restricts access.
+
+### 4.4. UDP Auto-Discovery (Port `8889`)
+`UdpDiscoveryServer` listens for `DISCOVER_PHONETOLINUX_REQUEST:<NONCE>` broadcasts and replies with `PHONETOLINUX_RESPONSE:<HMAC-SHA256>`.
+
+---
+
+## 5. Permissions & Android 17 / LineageOS 24.0 Compatibility
+
+### Networking & Connectivity
+- `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_NETWORK_STATE`, `CHANGE_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`
+- `ACCESS_LOCAL_NETWORK` — **required on Android 17 (API 37 / LineageOS 24.0)** for LAN socket, HTTP, WebDAV, and UDP traffic
+- `android:networkSecurityConfig="@xml/network_security_config"` and `android:usesCleartextTraffic="true"` for local LAN HTTP communication
+
+### SMS, Contacts & Telephony
+- `READ_SMS`, `RECEIVE_SMS`, `SEND_SMS`
+- `READ_CONTACTS`
+- `READ_PHONE_STATE`, `READ_CALL_LOG`, `CALL_PHONE`, `ANSWER_PHONE_CALLS`, `MANAGE_OWN_CALLS`
+
+### Media & Storage (Google Play / F-Droid Compliant)
+- `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, `READ_MEDIA_VISUAL_USER_SELECTED`
+- `READ_EXTERNAL_STORAGE` (maxSdkVersion 32), `WRITE_EXTERNAL_STORAGE` (maxSdkVersion 29)
+
+### Background Services, Bluetooth & Power
+- `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `POST_NOTIFICATIONS`, `USE_FULL_SCREEN_INTENT`
+- `BIND_NOTIFICATION_LISTENER_SERVICE`
+- `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `WAKE_LOCK`
+- `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE` (`BLUETOOTH`/`BLUETOOTH_ADMIN` for API <= 30)
+
+### LineageOS Sideloading Note
+On Android 13–17 / LineageOS 24.0, manually sideloaded APKs have Notification Listener access restricted by default. To enable it:
+1. Open **App info** (shortcut available directly on the PhoneToLinux main dashboard).
+2. Tap the `⋮` overflow menu in the top-right corner → **Allow restricted settings**.
+3. Enable **Notification access** and disable battery optimization for reliable background operation.
+
+---
+
+## 6. Build, ProGuard/R8 & Testing
+
+### Technology Stack
+- **Language:** Kotlin `2.0.21` (JVM Target `17`)
+- **AGP / Gradle:** Android Gradle Plugin `8.7.3`, Gradle `8.11.1`
+- **SDK:** `minSdk = 30` (Android 11), `compileSdk = 35`, `targetSdk = 36` (with runtime handling for Android 17 / API 37)
+- **Key Libraries:** Jetpack Compose (BOM `2024.06.00`, Material 3), NanoHTTPD `2.3.1`, Retrofit `2.11.0`, Gson `2.11.0`, Kotlin Coroutines
+
+### R8 / ProGuard Rules (`app/proguard-rules.pro`)
+Release builds (`isMinifyEnabled = true`, `isShrinkResources = true`) preserve:
+- NanoHTTPD classes (`fi.iki.elonen.**` and `org.nanohttpd.**`),
+- Gson DTO models (`pl.stanislawtlolka.phonetolinux.data.**`, `DeviceInfoPayload`, `FileModel`) and `@SerializedName` fields.
+
+### Unit Tests & Verification
+JUnit tests under `app/src/test/` verify:
+- `LineageNotificationClassifierTest` — LineageOS Dialer (`phone_incoming_call`, `phone_ongoing_call`, `phone_missed_call`) and Messaging (`messaging_channel`, `FLAG_GROUP_SUMMARY`) classification,
+- `WebDavServerUtilsTest` — WebDAV XML escaping and URI path encoding.
+
+Build and test command:
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```

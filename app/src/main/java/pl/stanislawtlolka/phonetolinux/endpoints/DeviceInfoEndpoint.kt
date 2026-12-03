@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import pl.stanislawtlolka.phonetolinux.EndpointHandler
 import pl.stanislawtlolka.phonetolinux.EndpointResponse
 
@@ -15,14 +16,14 @@ import pl.stanislawtlolka.phonetolinux.EndpointResponse
  * Data transfer object describing the Android device's hardware identity and live battery state.
  */
 data class DeviceInfoPayload(
-    val deviceName: String,
-    val manufacturer: String,
-    val brand: String,
-    val model: String,
-    val deviceCode: String,
-    val androidVersion: String,
-    val batteryLevel: Int?,
-    val isCharging: Boolean
+    @SerializedName("deviceName") val deviceName: String,
+    @SerializedName("manufacturer") val manufacturer: String,
+    @SerializedName("brand") val brand: String,
+    @SerializedName("model") val model: String,
+    @SerializedName("deviceCode") val deviceCode: String,
+    @SerializedName("androidVersion") val androidVersion: String,
+    @SerializedName("batteryLevel") val batteryLevel: Int?,
+    @SerializedName("isCharging") val isCharging: Boolean
 )
 
 /**

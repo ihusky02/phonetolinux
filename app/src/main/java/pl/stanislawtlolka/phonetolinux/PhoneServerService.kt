@@ -5,12 +5,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.provider.ContactsContract
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -18,6 +23,8 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.*
+import org.json.JSONObject
 import pl.stanislawtlolka.phonetolinux.ContactsEndpoint
 import pl.stanislawtlolka.phonetolinux.PingEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.BluetoothAudioEndpoint
@@ -30,10 +37,10 @@ import pl.stanislawtlolka.phonetolinux.endpoints.MessagesEndpoint
 import pl.stanislawtlolka.phonetolinux.endpoints.SendSmsEndpoint
 import pl.stanislawtlolka.phonetolinux.security.UdpDiscoveryServer
 import pl.stanislawtlolka.phonetolinux.server.WebDavServer
-import kotlinx.coroutines.*
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.PrintWriter
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
@@ -41,8 +48,8 @@ import java.util.Collections
 /**
  * Main HTTP server background service running on Android.
  * Manages the network socket, SSE stream (/sms_stream),
- * monitors telephony states (incoming calls) universally across all Android versions,
- * UDP discovery listener for auto-IP detection,
+ * monitors telephony states (incoming calls) universally across Android 11–17+ (including LineageOS 24.0),
+ * UDP discovery listener for auto-IP detection with Wi-Fi MulticastLock,
  * embedded WebDAV file server, and delegates standard HTTP requests to appropriate endpoint handlers.
  *
  * @author Stanisław Tlołka
@@ -51,12 +58,16 @@ class PhoneServerService : Service() {
 
     private var serverSocket: ServerSocket? = null
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @Volatile
     private var isRunning = false
+    private var isCallListenerRegistered = false
     private var telephonyManager: TelephonyManager? = null
     private var telephonyCallback: Any? = null
     private var legacyPhoneStateListener: Any? = null
+    private var phoneStateReceiver: BroadcastReceiver? = null
     private var udpDiscoveryServer: UdpDiscoveryServer? = null
     private var webDavServer: WebDavServer? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     // Registry of all available server endpoint plugins (StorageEndpoint removed in favor of WebDAV)
     private val endpoints = listOf(
@@ -77,46 +88,128 @@ class PhoneServerService : Service() {
         const val PORT = 5000
         const val WEBDAV_PORT = 5001
         private const val TAG = "PhoneToLinuxServer"
+        private const val SMS_DEDUP_WINDOW_MS = 4_000L
+        private const val CALL_EVENT_DEDUP_WINDOW_MS = 1_500L
+        private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+        private const val ANDROID_17_API_LEVEL = 37
 
         private val clients = Collections.synchronizedList(mutableListOf<PrintWriter>())
 
-        /**
-         * Broadcasts a new SMS notification over the open SSE stream to the computer safely in IO scope.
-         */
-        fun broadcastSms(sender: String, message: String) {
-            CoroutineScope(Dispatchers.IO).launch {
-                Log.d(TAG, "broadcastSms invoked for sender: $sender. Active SSE clients: ${clients.size}")
-                synchronized(clients) {
-                    val jsonPayload = "{\"event\":\"incoming_sms\",\"sender\":\"$sender\",\"message\":\"$message\"}"
-                    val deadClients = mutableListOf<PrintWriter>()
-                    for (writer in clients) {
-                        try {
-                            writer.write("data: $jsonPayload\n\n")
-                            writer.flush()
-                            if (writer.checkError()) {
-                                deadClients.add(writer)
-                                Log.w(TAG, "Detected broken SSE client stream during SMS broadcast.")
-                            } else {
-                                Log.d(TAG, "Successfully sent SMS SSE packet to client.")
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error sending SMS SSE packet: ${e.javaClass.simpleName} - ${e.message}")
-                            deadClients.add(writer)
-                        }
-                    }
-                    clients.removeAll(deadClients)
+        private val smsDedupLock = Any()
+        private var lastSmsBodyNormalized: String = ""
+        private var lastSmsTimestampMs: Long = 0L
+
+        private val callStateLock = Any()
+        @Volatile
+        private var lastKnownCaller: String = ""
+        private var lastCallEvent: String = ""
+        private var lastCallNumber: String = ""
+        private var lastCallEventTimestampMs: Long = 0L
+
+        fun updateLastKnownCaller(caller: String) {
+            val cleaned = caller.trim()
+            if (cleaned.isNotEmpty() && !cleaned.equals("Unknown", ignoreCase = true)) {
+                synchronized(callStateLock) {
+                    lastKnownCaller = cleaned
                 }
             }
+        }
+
+        fun clearLastKnownCaller() {
+            synchronized(callStateLock) {
+                lastKnownCaller = ""
+            }
+        }
+
+        fun buildSmsEventJson(sender: String, message: String): String {
+            return JSONObject().apply {
+                put("event", "incoming_sms")
+                put("sender", sender)
+                put("message", message)
+            }.toString()
+        }
+
+        fun buildCallEventJson(event: String, number: String): String {
+            return JSONObject().apply {
+                put("event", event)
+                put("number", number)
+            }.toString()
+        }
+
+        /**
+         * Broadcasts a new SMS notification over the open SSE stream to the computer safely in IO scope,
+         * deduplicating duplicate deliveries from SmsBroadcastReceiver + NotificationBridgeService.
+         */
+        fun broadcastSms(sender: String, message: String) {
+            val normalizedBody = message.trim()
+            if (normalizedBody.isEmpty()) return
+
+            val now = System.currentTimeMillis()
+            synchronized(smsDedupLock) {
+                if (normalizedBody == lastSmsBodyNormalized && (now - lastSmsTimestampMs) < SMS_DEDUP_WINDOW_MS) {
+                    Log.d(TAG, "Skipping duplicate SMS broadcast within dedup window.")
+                    return
+                }
+                lastSmsBodyNormalized = normalizedBody
+                lastSmsTimestampMs = now
+            }
+
+            val jsonPayload = buildSmsEventJson(sender, message)
+            sendSsePayload(jsonPayload, "SMS")
         }
 
         /**
          * Broadcasts a voice call state event over the SSE stream to the connected Linux desktop safely in IO scope.
          */
         fun broadcastCallEvent(event: String, number: String) {
+            val resolvedNumber: String
+            val now = System.currentTimeMillis()
+            synchronized(callStateLock) {
+                val cleanIncoming = number.trim()
+                if (cleanIncoming.isNotEmpty() && !cleanIncoming.equals("Unknown", ignoreCase = true)) {
+                    lastKnownCaller = cleanIncoming
+                }
+
+                resolvedNumber = when (event) {
+                    "incoming_call" -> when {
+                        cleanIncoming.isNotEmpty() && !cleanIncoming.equals("Unknown", ignoreCase = true) -> cleanIncoming
+                        lastKnownCaller.isNotEmpty() -> lastKnownCaller
+                        else -> "Unknown"
+                    }
+                    "call_active" -> cleanIncoming.ifEmpty { lastKnownCaller }
+                    else -> cleanIncoming
+                }
+
+                // Avoid downgrading a known caller back to "Unknown" or spamming duplicate events
+                val isDuplicateWindow = (now - lastCallEventTimestampMs) < CALL_EVENT_DEDUP_WINDOW_MS
+                if (isDuplicateWindow && event == lastCallEvent) {
+                    val samePayload = resolvedNumber == lastCallNumber
+                    val downgradingToUnknown =
+                        resolvedNumber.equals("Unknown", ignoreCase = true) &&
+                            lastCallNumber.isNotEmpty() &&
+                            !lastCallNumber.equals("Unknown", ignoreCase = true)
+                    if (samePayload || downgradingToUnknown) {
+                        Log.d(TAG, "Skipping duplicate/downgraded call event: $event ($resolvedNumber)")
+                        return
+                    }
+                }
+
+                lastCallEvent = event
+                lastCallNumber = resolvedNumber
+                lastCallEventTimestampMs = now
+                if (event == "call_ended") {
+                    lastKnownCaller = ""
+                }
+            }
+
+            val jsonPayload = buildCallEventJson(event, resolvedNumber)
+            sendSsePayload(jsonPayload, "Call($event)")
+        }
+
+        private fun sendSsePayload(jsonPayload: String, label: String) {
             CoroutineScope(Dispatchers.IO).launch {
-                Log.d(TAG, "broadcastCallEvent: event=$event, number=$number. Active SSE clients: ${clients.size}")
+                Log.d(TAG, "Broadcasting $label event. Active SSE clients: ${clients.size}")
                 synchronized(clients) {
-                    val jsonPayload = "{\"event\":\"$event\",\"number\":\"$number\"}"
                     val deadClients = mutableListOf<PrintWriter>()
                     for (writer in clients) {
                         try {
@@ -124,12 +217,10 @@ class PhoneServerService : Service() {
                             writer.flush()
                             if (writer.checkError()) {
                                 deadClients.add(writer)
-                                Log.w(TAG, "Detected broken SSE client stream during Call broadcast.")
-                            } else {
-                                Log.d(TAG, "Successfully sent Call SSE packet to client!")
+                                Log.w(TAG, "Detected broken SSE client stream during $label broadcast.")
                             }
                         } catch (e: Exception) {
-                            Log.e(TAG, "Error sending Call SSE packet: ${e.javaClass.simpleName} - ${e.message}")
+                            Log.e(TAG, "Error sending $label SSE packet: ${e.javaClass.simpleName} - ${e.message}")
                             deadClients.add(writer)
                         }
                     }
@@ -149,6 +240,16 @@ class PhoneServerService : Service() {
             return START_NOT_STICKY
         }
 
+        if (Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL) {
+            val hasLocalNetwork = ContextCompat.checkSelfPermission(
+                this,
+                PERMISSION_ACCESS_LOCAL_NETWORK
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasLocalNetwork) {
+                Log.w(TAG, "Android 17+ ACCESS_LOCAL_NETWORK permission not granted; LAN traffic may be blocked.")
+            }
+        }
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -161,12 +262,30 @@ class PhoneServerService : Service() {
             return START_NOT_STICKY
         }
 
+        acquireMulticastLock()
         registerCallStateListener()
         startHttpServer()
         startWebDavServer()
         startUdpDiscoveryServer()
 
         return START_STICKY
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wifiManager?.createMulticastLock("PhoneToLinuxUdpLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+                Log.d(TAG, "Wi-Fi MulticastLock acquired for UDP discovery.")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to acquire Wi-Fi MulticastLock: ${e.message}")
+        }
     }
 
     private fun startWebDavServer() {
@@ -182,6 +301,8 @@ class PhoneServerService : Service() {
     }
 
     private fun startUdpDiscoveryServer() {
+        if (udpDiscoveryServer != null) return
+
         val prefs = getSharedPreferences("phonetolinux_prefs", Context.MODE_PRIVATE)
         val pairingSecret = prefs.getString("pairing_secret", null)
 
@@ -195,6 +316,8 @@ class PhoneServerService : Service() {
     }
 
     private fun registerCallStateListener() {
+        if (isCallListenerRegistered) return
+
         telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
@@ -202,11 +325,15 @@ class PhoneServerService : Service() {
             return
         }
 
+        // Dynamic receiver for ACTION_PHONE_STATE_CHANGED to resolve EXTRA_INCOMING_NUMBER on AOSP/LineageOS
+        registerPhoneStateBroadcastReceiver()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 val callback = CallStateCallback()
                 telephonyCallback = callback
                 telephonyManager?.registerTelephonyCallback(mainExecutor, callback)
+                isCallListenerRegistered = true
                 Log.d(TAG, "TelephonyCallback registered successfully (Android 12+).")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to register TelephonyCallback: ${e.message}")
@@ -218,16 +345,75 @@ class PhoneServerService : Service() {
                     @Deprecated("Deprecated in Java")
                     override fun onCallStateChanged(state: Int, phoneNumber: String?) {
                         super.onCallStateChanged(state, phoneNumber)
+                        if (!phoneNumber.isNullOrBlank()) {
+                            updateLastKnownCaller(resolveCallerDisplay(phoneNumber))
+                        }
                         handleCallStateChange(state)
                     }
                 }
                 legacyPhoneStateListener = listener
                 @Suppress("DEPRECATION")
                 telephonyManager?.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+                isCallListenerRegistered = true
                 Log.d(TAG, "PhoneStateListener registered successfully (Legacy Android).")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to register PhoneStateListener: ${e.message}")
             }
+        }
+    }
+
+    private fun registerPhoneStateBroadcastReceiver() {
+        if (phoneStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                if (intent?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+                val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
+                @Suppress("DEPRECATION")
+                val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+
+                if (stateStr == TelephonyManager.EXTRA_STATE_RINGING && !incomingNumber.isNullOrBlank()) {
+                    val callerDisplay = resolveCallerDisplay(incomingNumber)
+                    updateLastKnownCaller(callerDisplay)
+                    Log.d(TAG, "Resolved incoming call number from PHONE_STATE broadcast: $callerDisplay")
+                    broadcastCallEvent("incoming_call", callerDisplay)
+                }
+            }
+        }
+        try {
+            val filter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            phoneStateReceiver = receiver
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register PHONE_STATE receiver: ${e.message}")
+        }
+    }
+
+    private fun resolveCallerDisplay(phoneNumber: String): String {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return phoneNumber
+        }
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(phoneNumber)
+            )
+            contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() } ?: phoneNumber
+                } else {
+                    phoneNumber
+                }
+            } ?: phoneNumber
+        } catch (e: Exception) {
+            phoneNumber
         }
     }
 
@@ -242,11 +428,12 @@ class PhoneServerService : Service() {
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
                 Log.d(TAG, "Call state changed: RINGING")
-                broadcastCallEvent("incoming_call", "Unknown")
+                val caller = lastKnownCaller.ifBlank { "Unknown" }
+                broadcastCallEvent("incoming_call", caller)
             }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 Log.d(TAG, "Call state changed: OFFHOOK (Active Call)")
-                broadcastCallEvent("call_active", "")
+                broadcastCallEvent("call_active", lastKnownCaller)
             }
             TelephonyManager.CALL_STATE_IDLE -> {
                 Log.d(TAG, "Call state changed: IDLE (Call Ended)")
@@ -257,7 +444,10 @@ class PhoneServerService : Service() {
 
     private fun hasRequiredPermissions(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val hasFgsPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE) == PackageManager.PERMISSION_GRANTED
+            val hasFgsPermission = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE
+            ) == PackageManager.PERMISSION_GRANTED
             if (!hasFgsPermission) return false
         }
         return true
@@ -265,7 +455,11 @@ class PhoneServerService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "PhonetoLinux Background Server", NotificationManager.IMPORTANCE_HIGH)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "PhonetoLinux Background Server",
+                NotificationManager.IMPORTANCE_LOW
+            )
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
@@ -275,8 +469,9 @@ class PhoneServerService : Service() {
             .setContentTitle("PhonetoLinux Bridge")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
             .build()
     }
 
@@ -286,18 +481,24 @@ class PhoneServerService : Service() {
 
         serviceScope.launch {
             try {
-                serverSocket = ServerSocket(PORT)
+                val socket = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(PORT))
+                }
+                serverSocket = socket
+                Log.d(TAG, "HTTP Server listening on port $PORT")
                 while (isRunning) {
                     try {
-                        val clientSocket = serverSocket?.accept() ?: break
+                        val clientSocket = socket.accept()
                         launch(Dispatchers.IO) { handleClient(clientSocket) }
                     } catch (e: Exception) {
                         if (!isRunning) break
-                        e.printStackTrace()
+                        Log.e(TAG, "HTTP accept error: ${e.message}")
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                isRunning = false
+                Log.e(TAG, "Failed to bind HTTP server on port $PORT: ${e.message}", e)
             }
         }
     }
@@ -312,13 +513,19 @@ class PhoneServerService : Service() {
             Log.d(TAG, "Received request from $clientIp: $requestLine")
 
             var headerLine = reader.readLine()
-            while (!headerLine.isNullOrEmpty()) { headerLine = reader.readLine() }
+            while (!headerLine.isNullOrEmpty()) {
+                headerLine = reader.readLine()
+            }
+
+            val rawTarget = requestLine.split(" ").getOrNull(1).orEmpty()
+            val requestPath = rawTarget.substringBefore("?")
 
             // SSE stream handler with strict connection tracking
-            if (requestLine.startsWith("GET /sms_stream")) {
+            if (requestPath == "/sms_stream" || requestLine.startsWith("GET /sms_stream")) {
                 Log.d(TAG, ">>> SSE Client Connected from IP: $clientIp")
                 writer.println("HTTP/1.1 200 OK")
-                writer.println("Content-Type: text/event-stream")
+                writer.println("Content-Type: text/event-stream; charset=UTF-8")
+                writer.println("Cache-Control: no-cache")
                 writer.println("Connection: keep-alive")
                 writer.println()
                 writer.flush()
@@ -351,7 +558,9 @@ class PhoneServerService : Service() {
             }
 
             // --- PLUGIN SYSTEM ---
-            val handler = endpoints.find { requestLine.contains(it.path) }
+            val handler = endpoints.find { requestPath == it.path || requestPath.startsWith("${it.path}/") }
+                ?: endpoints.find { requestLine.contains(it.path) }
+
             val statusCode: String
             val responseBody: String
 
@@ -385,6 +594,25 @@ class PhoneServerService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        isCallListenerRegistered = false
+
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+            multicastLock = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing MulticastLock: ${e.message}")
+        }
+
+        phoneStateReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error unregistering PHONE_STATE receiver: ${e.message}")
+            }
+            phoneStateReceiver = null
+        }
 
         udpDiscoveryServer?.stop()
         udpDiscoveryServer = null
@@ -403,6 +631,7 @@ class PhoneServerService : Service() {
             } catch (e: Exception) {
                 e.printStackTrace()
             }
+            telephonyCallback = null
         } else if (legacyPhoneStateListener != null) {
             try {
                 @Suppress("DEPRECATION")
@@ -410,9 +639,15 @@ class PhoneServerService : Service() {
             } catch (e: Exception) {
                 e.printStackTrace()
             }
+            legacyPhoneStateListener = null
         }
 
-        try { serverSocket?.close() } catch (e: Exception) { e.printStackTrace() }
+        try {
+            serverSocket?.close()
+            serverSocket = null
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
         serviceScope.cancel()
     }
 }

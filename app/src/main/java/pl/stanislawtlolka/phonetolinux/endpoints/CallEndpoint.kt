@@ -11,6 +11,7 @@ import android.telecom.TelecomManager
 import android.util.Log
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 import pl.stanislawtlolka.phonetolinux.EndpointHandler
 import pl.stanislawtlolka.phonetolinux.EndpointResponse
 import pl.stanislawtlolka.phonetolinux.HttpUtils
@@ -78,7 +79,7 @@ class CallEndpoint : EndpointHandler {
             Log.e(tag, "Failed to place call via TelecomManager: ${e.message}", e)
             EndpointResponse(
                 statusCode = "500 Internal Server Error",
-                body = "{\"success\":false,\"error\":\"${e.message}\"}"
+                body = errorJson(e.message ?: "Failed to place call")
             )
         }
     }
@@ -89,7 +90,11 @@ class CallEndpoint : EndpointHandler {
     private fun answerCall(context: Context): EndpointResponse {
         return try {
             val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && telecomManager != null) {
+            val hasAnswerPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) ==
+                PackageManager.PERMISSION_GRANTED
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && telecomManager != null && hasAnswerPermission) {
                 @Suppress("MissingPermission")
                 try {
                     telecomManager.acceptRingingCall()
@@ -98,6 +103,8 @@ class CallEndpoint : EndpointHandler {
                 } catch (e: Exception) {
                     Log.w(tag, "TelecomManager acceptRingingCall failed, trying intent fallback: ${e.message}")
                 }
+            } else if (!hasAnswerPermission) {
+                Log.w(tag, "ANSWER_PHONE_CALLS permission not granted; falling back to media button.")
             }
 
             // Fallback: Headset hook simulation via media button intent
@@ -117,7 +124,7 @@ class CallEndpoint : EndpointHandler {
             Log.e(tag, "Failed to answer call: ${e.message}", e)
             EndpointResponse(
                 statusCode = "500 Internal Server Error",
-                body = "{\"success\":false,\"error\":\"${e.message}\"}"
+                body = errorJson(e.message ?: "Failed to answer call")
             )
         }
     }
@@ -128,9 +135,12 @@ class CallEndpoint : EndpointHandler {
     private fun endCall(context: Context): EndpointResponse {
         return try {
             val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            val hasAnswerPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) ==
+                PackageManager.PERMISSION_GRANTED
             var success = false
 
-            if (telecomManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (telecomManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasAnswerPermission) {
                 @Suppress("MissingPermission")
                 try {
                     success = telecomManager.endCall()
@@ -138,6 +148,8 @@ class CallEndpoint : EndpointHandler {
                 } catch (e: Exception) {
                     Log.w(tag, "TelecomManager.endCall() threw exception: ${e.message}")
                 }
+            } else if (!hasAnswerPermission) {
+                Log.w(tag, "ANSWER_PHONE_CALLS permission not granted for endCall().")
             }
 
             // Fallback for Samsung / non-default dialers if TelecomManager returned false
@@ -162,8 +174,15 @@ class CallEndpoint : EndpointHandler {
             Log.e(tag, "Error terminating call: ${e.message}", e)
             EndpointResponse(
                 statusCode = "500 Internal Server Error",
-                body = "{\"success\":false,\"error\":\"${e.message}\"}"
+                body = errorJson(e.message ?: "Failed to terminate call")
             )
         }
+    }
+
+    private fun errorJson(message: String): String {
+        return JSONObject().apply {
+            put("success", false)
+            put("error", message)
+        }.toString()
     }
 }

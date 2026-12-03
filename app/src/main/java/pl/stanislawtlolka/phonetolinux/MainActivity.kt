@@ -44,6 +44,16 @@ class MainActivity : ComponentActivity() {
     // State controlling whether the device is authenticated and paired with Linux
     private var isPaired by mutableStateOf(false)
 
+    // Diagnostics for LineageOS / Android 14-17 setup
+    private var isNotificationListenerEnabled by mutableStateOf(false)
+    private var isBatteryOptimizationExempt by mutableStateOf(false)
+
+    companion object {
+        // Android 17 (API 37 / LineageOS 24.0) runtime permission for LAN access
+        private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+        private const val ANDROID_17_API_LEVEL = 37
+    }
+
     // Launcher for handling multiple runtime permissions requests
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -102,8 +112,13 @@ class MainActivity : ComponentActivity() {
                         else -> {
                             MainScreen(
                                 statusMessage = serviceStatusText,
+                                isNotificationListenerEnabled = isNotificationListenerEnabled,
+                                isBatteryOptimizationExempt = isBatteryOptimizationExempt,
                                 onStartClicked = { checkAndRequestPermissions() },
-                                onOpenSettingsClicked = { openAppNotificationSettings() }
+                                onOpenSettingsClicked = { openAppNotificationSettings() },
+                                onOpenNotificationListenerClicked = { openNotificationListenerSettings() },
+                                onOpenAppDetailsClicked = { openAppDetailsSettings() },
+                                onRequestBatteryExemptionClicked = { requestBatteryOptimizationExemption() }
                             )
                         }
                     }
@@ -152,10 +167,23 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionState()
+        refreshSystemIntegrationState()
         isPaired = HttpUtils.isPaired(this)
 
         if (hasPermissions && isPaired) {
             serviceStatusText = HttpUtils.getLocalizedText("running_status")
+        }
+    }
+
+    private fun refreshSystemIntegrationState() {
+        val enabledListeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+        isNotificationListenerEnabled = enabledListeners?.contains(packageName) == true
+
+        val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
+        isBatteryOptimizationExempt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && powerManager != null) {
+            powerManager.isIgnoringBatteryOptimizations(packageName)
+        } else {
+            true
         }
     }
 
@@ -236,6 +264,11 @@ class MainActivity : ComponentActivity() {
             permissions.add(Manifest.permission.BLUETOOTH_ADVERTISE)
         }
 
+        // Android 17 (API 37 / LineageOS 24.0): LAN socket & discovery access
+        if (Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL) {
+            permissions.add(PERMISSION_ACCESS_LOCAL_NETWORK)
+        }
+
         return permissions
     }
 
@@ -293,9 +326,19 @@ class MainActivity : ComponentActivity() {
     // Verifies notification listener service access
     private fun checkNotificationListenerPermission() {
         val enabledListeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        if (enabledListeners == null || !enabledListeners.contains(packageName)) {
+        isNotificationListenerEnabled = enabledListeners?.contains(packageName) == true
+        if (!isNotificationListenerEnabled) {
+            openNotificationListenerSettings()
+        }
+    }
+
+    private fun openNotificationListenerSettings() {
+        try {
             val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             startActivity(intent)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Failed to open notification listener settings: ${e.message}", e)
+            openAppDetailsSettings()
         }
     }
 
@@ -392,6 +435,7 @@ private fun formatPermissionLabel(permission: String): String {
         Manifest.permission.BLUETOOTH_CONNECT,
         Manifest.permission.BLUETOOTH_SCAN,
         Manifest.permission.BLUETOOTH_ADVERTISE -> "Urządzenia w pobliżu (Bluetooth)"
+        "android.permission.ACCESS_LOCAL_NETWORK" -> "Sieć lokalna (LAN)"
         else -> permission.substringAfterLast('.')
     }
 }
@@ -400,7 +444,16 @@ private fun formatPermissionLabel(permission: String): String {
  * Main dashboard Composable screen displayed after authentication and setup completion.
  */
 @Composable
-fun MainScreen(statusMessage: String, onStartClicked: () -> Unit, onOpenSettingsClicked: () -> Unit) {
+fun MainScreen(
+    statusMessage: String,
+    isNotificationListenerEnabled: Boolean,
+    isBatteryOptimizationExempt: Boolean,
+    onStartClicked: () -> Unit,
+    onOpenSettingsClicked: () -> Unit,
+    onOpenNotificationListenerClicked: () -> Unit,
+    onOpenAppDetailsClicked: () -> Unit,
+    onRequestBatteryExemptionClicked: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -417,12 +470,71 @@ fun MainScreen(statusMessage: String, onStartClicked: () -> Unit, onOpenSettings
             text = statusMessage,
             style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(modifier = Modifier.height(32.dp))
-        Button(onClick = onStartClicked) {
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = if (isNotificationListenerEnabled) {
+                "Dostęp do powiadomień (Dialer/SMS): aktywny"
+            } else {
+                "Dostęp do powiadomień: wyłączony (na LineageOS w razie blokady użyj opcji 'Zezwól na ograniczone ustawienia' w Informacjach o aplikacji)"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isNotificationListenerEnabled) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = if (isBatteryOptimizationExempt) {
+                "Optymalizacja baterii: wyłączona (serwer działa w tle)"
+            } else {
+                "Optymalizacja baterii: aktywna (może usypiać połączenie w tle)"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isBatteryOptimizationExempt) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+        Button(
+            onClick = onStartClicked,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text(text = HttpUtils.getLocalizedText("start_service_btn"))
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        OutlinedButton(onClick = onOpenSettingsClicked) {
+        Spacer(modifier = Modifier.height(10.dp))
+        if (!isNotificationListenerEnabled) {
+            OutlinedButton(
+                onClick = onOpenNotificationListenerClicked,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = "Włącz dostęp do powiadomień")
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onOpenAppDetailsClicked,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = "Informacje o aplikacji (ograniczone ustawienia)")
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+        if (!isBatteryOptimizationExempt) {
+            OutlinedButton(
+                onClick = onRequestBatteryExemptionClicked,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = "Wyłącz optymalizację baterii")
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+        OutlinedButton(
+            onClick = onOpenSettingsClicked,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text(text = HttpUtils.getLocalizedText("open_settings_btn"))
         }
     }
