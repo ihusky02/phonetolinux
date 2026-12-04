@@ -1,33 +1,29 @@
 # PhoneToLinux (Android)
 
-PhoneToLinux to usługa umożliwiająca bezobsługowe połączenie i integrację telefonu z systemem Android z komputerem stacjonarnym Linux w sieci lokalnej.
+PhoneToLinux is a service that enables seamless connection and integration of an Android phone with a Linux desktop computer over a local network.
 
-## Główne Funkcje / Key Features
-- **Powiadomienia / Notification Sync**: Przesyłanie powiadomień z telefonu bezpośrednio na pulpit Linuksa.
-- **SMS-y i Połączenia / SMS & Calls**: Odczytywanie i wysyłanie wiadomości SMS, powiadomienia o połączeniach przychodzących oraz wykonywanie połączeń z komputera.
-- **Wymiana Plików / File Sharing**: Bezpośredni dostęp do plików w telefonie poprzez wbudowany serwer WebDAV.
-- **Automatyczne Wykrywanie / Auto-Discovery**: Automatyczne odnajdywanie urządzeń w sieci lokalnej (UDP).
+## Key Features
+- **Notification Sync**: Forwarding notifications from the phone directly to the Linux desktop.
+- **SMS & Calls**: Reading and sending SMS messages, notifications for incoming calls, and initiating calls from the computer.
+- **File Sharing**: Direct access to files on the phone via a built-in WebDAV server.
+- **Auto-Discovery**: Automatic discovery of devices on the local network (UDP).
 
 ---
 
-## 💻 Aplikacja Towarzysząca dla Linux (Fedora)
+## 💻 Companion App for Linux
 
-> **Ważne:** Dla uzyskania pełnej funkcjonalności wymagana jest aplikacja towarzysząca dla systemu **Fedora Linux**.
+> **Important:** To get full functionality, the companion application for **Linux** is required.
 
-Możesz ją zainstalować wykonując poniższe polecenie w terminalu (po włączeniu repozytorium COPR):
-
-```bash
-sudo dnf copr enable stanislav1988/phonetolinuxdesktop
-sudo dnf install phonetolinuxdesktop
-```
+<a href="https://snapcraft.io/phonetolinuxdesktop">
+  <img alt="Get it from the Snap Store" src="https://snapcraft.io/en/dark/install.svg" />
+</a>
 
 ---
 
 ## Technical Documentation & Google Play Compliance
 For detailed technical documentation and permission declarations for Google Play submission:
-- [Google Play Permissions Justification (English)](docs/GOOGLE_PLAY_PERMISSIONS_DECLARATION.md)
-- [Technical Documentation (English)](docs/TECHNICAL_DOCUMENTATION.md)
-- [Dokumentacja Techniczna (Polski)](docs/DOKUMENTACJA_TECHNICZNA.md)
+- [Google Play Permissions Justification](docs/GOOGLE_PLAY_PERMISSIONS_DECLARATION.md)
+- [Technical Documentation](docs/TECHNICAL_DOCUMENTATION.md)
 
 ## Current Version
 **V3.2.0**
