@@ -3,20 +3,19 @@ import java.io.FileInputStream
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "pl.stanislawtlolka.phonetolinux"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "pl.stanislawtlolka.phonetolinux"
-        minSdk = 30
-        targetSdk = 36
-        versionCode = 15
-        versionName = "1.1.1"
+        minSdk = 34
+        targetSdk = 37
+        versionCode = 16
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -54,12 +53,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
     }
+}
+
+kotlin {
+    jvmToolchain(17)
 }
 
 dependencies {
